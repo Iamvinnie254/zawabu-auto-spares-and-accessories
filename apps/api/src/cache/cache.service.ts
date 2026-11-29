@@ -1,66 +1,63 @@
-import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
-import { RedisClient } from "bun";
+import { Injectable, type OnModuleDestroy } from "@nestjs/common";
+
+type CacheEntry = {
+  value: string;
+  expiresAt: number | null;
+};
 
 @Injectable()
-export class CacheService implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(CacheService.name);
-  private client?: RedisClient;
+export class CacheService implements OnModuleDestroy {
+  private readonly store = new Map<string, CacheEntry>();
+  private readonly cleanupTimer: ReturnType<typeof setInterval>;
 
-  constructor(private readonly config: ConfigService) {}
-
-  onModuleInit(): void {
-    this.client = new RedisClient(this.config.get<string>("REDIS_URL") ?? "redis://localhost:6379");
-  }
-
-  onModuleDestroy(): void {
-    this.client?.close();
+  constructor() {
+    this.cleanupTimer = setInterval(() => this.pruneExpired(), 60_000);
+    this.cleanupTimer.unref?.();
   }
 
   async get<T>(key: string): Promise<T | null> {
-    try {
-      const value = await this.client?.get(key);
-      return value ? (JSON.parse(value) as T) : null;
-    } catch (error) {
-      this.logger.warn(`Cache read failed for ${key}: ${String(error)}`);
+    const entry = this.store.get(key);
+    if (!entry) {
       return null;
     }
+    if (entry.expiresAt !== null && entry.expiresAt <= Date.now()) {
+      this.store.delete(key);
+      return null;
+    }
+    return JSON.parse(entry.value) as T;
   }
 
-  async set<T>(key: string, value: T, ttlSeconds: number): Promise<void> {
-    try {
-      await this.client?.set(key, JSON.stringify(value), "EX", ttlSeconds);
-    } catch (error) {
-      this.logger.warn(`Cache write failed for ${key}: ${String(error)}`);
-    }
+  async set(key: string, value: unknown, ttlSeconds?: number): Promise<void> {
+    const expiresAt = ttlSeconds && ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : null;
+    this.store.set(key, { value: JSON.stringify(value), expiresAt });
   }
 
   async del(key: string): Promise<void> {
-    try {
-      await this.client?.del(key);
-    } catch (error) {
-      this.logger.warn(`Cache delete failed for ${key}: ${String(error)}`);
-    }
+    this.store.delete(key);
   }
 
   async invalidate(prefix: string): Promise<void> {
-    try {
-      const keys = await this.client?.keys(`${prefix}:*`);
-      if (keys?.length) {
-        await this.client?.del(...keys);
+    for (const key of this.store.keys()) {
+      if (key.startsWith(prefix)) {
+        this.store.delete(key);
       }
-    } catch (error) {
-      this.logger.warn(`Cache invalidation failed for ${prefix}: ${String(error)}`);
     }
   }
 
   async ping(): Promise<boolean> {
-    try {
-      const result = await this.client?.send("PING", []);
-      return String(result).toUpperCase() === "PONG";
-    } catch (error) {
-      this.logger.warn(`Cache ping failed: ${String(error)}`);
-      return false;
+    return true;
+  }
+
+  onModuleDestroy(): void {
+    clearInterval(this.cleanupTimer);
+  }
+
+  private pruneExpired(): void {
+    const now = Date.now();
+    for (const [key, entry] of this.store.entries()) {
+      if (entry.expiresAt !== null && entry.expiresAt <= now) {
+        this.store.delete(key);
+      }
     }
   }
 }

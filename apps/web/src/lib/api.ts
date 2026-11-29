@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
+import { type UseQueryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   CreateOrderInput,
   CreateProductInput,
@@ -14,8 +14,24 @@ import type { AuthUser, Enquiry, Order, OrderItem, Product } from "./types";
 const clientBase = import.meta.env.DEV
   ? "http://localhost:4000/api"
   : (import.meta.env.VITE_API_URL ?? "/api");
-const serverBase = import.meta.env.VITE_API_SERVER_URL ?? "http://localhost:4000/api";
-export const apiBase = typeof window === "undefined" ? serverBase : clientBase;
+
+function resolveServerBase(): string {
+  const configured = import.meta.env.VITE_API_SERVER_URL;
+  if (configured) {
+    return configured;
+  }
+
+  const vercelHost = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+    .process?.env?.VERCEL_URL;
+  if (vercelHost) {
+    return `https://${vercelHost}/api`;
+  }
+
+  return "http://localhost:4000/api";
+}
+
+export const apiBase =
+  import.meta.env.SSR || typeof window === "undefined" ? resolveServerBase() : clientBase;
 
 export class ApiError extends Error {
   constructor(

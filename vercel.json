@@ -3,11 +3,20 @@
   "services": {
     "api": {
       "root": "apps/api",
-      "framework": "nestjs"
+      "framework": "nestjs",
+      "installCommand": "bun install --filter @zawabu/api",
+      "buildCommand": "bun run build",
+      "functions": {
+        "**": {
+          "includeFiles": "**/*.wasm"
+        }
+      }
     },
     "web": {
       "root": "apps/web",
-      "framework": "nitro"
+      "framework": "nitro",
+      "installCommand": "bun install --filter @zawabu/web",
+      "buildCommand": "NITRO_PRESET=vercel bun run build"
     }
   },
   "rewrites": [

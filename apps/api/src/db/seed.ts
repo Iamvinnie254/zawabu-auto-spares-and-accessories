@@ -1,14 +1,16 @@
-import { and, eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/postgres-js";
-import { hash } from "bcryptjs";
-import postgres from "postgres";
 import type { DeliveryMethod, OrderStatus, PaymentMethod, PaymentStatus } from "@zawabu/shared";
+import { hash } from "bcryptjs";
+import { and, eq } from "drizzle-orm";
 
-import { enquiries, orderItems, orders, products, stockMovements, users } from "./schema";
-
-const url = process.env.DATABASE_URL ?? "postgres://zawabu:zawabu@localhost:5432/zawabu_dev";
-const client = postgres(url, { max: 1 });
-const db = drizzle(client);
+import {
+  type Database,
+  enquiries,
+  orderItems,
+  orders,
+  products,
+  stockMovements,
+  users,
+} from "./schema";
 
 type ProductSeed = typeof products.$inferInsert;
 type EnquirySeed = typeof enquiries.$inferInsert;
@@ -18,7 +20,7 @@ type OrderItemSeed = {
   qty: number;
 };
 
-type OrderSeed = {
+export type OrderSeed = {
   reference: string;
   customer: string;
   phone: string;
@@ -34,7 +36,7 @@ type OrderSeed = {
   items: OrderItemSeed[];
 };
 
-const catalogue: ProductSeed[] = [
+export const catalogue: ProductSeed[] = [
   {
     sku: "BRK-TOY-VIOS-F",
     name: "Front Brake Pads — Toyota Vios 2008–2018",
@@ -295,12 +297,12 @@ const catalogue: ProductSeed[] = [
   },
 ];
 
-const staff = [
+export const staff = [
   { name: "Mercy Wanjiku", email: "mercy.wanjiku@zawabu.co.ke", role: "SALES_MANAGER" as const },
   { name: "Kevin Mutua", email: "kevin.mutua@zawabu.co.ke", role: "SALES_PERSON" as const },
 ];
 
-const orderSeeds: OrderSeed[] = [
+export const orderSeeds: OrderSeed[] = [
   {
     reference: "SEED-MPESA-1001",
     customer: "Brian Otieno",
@@ -390,7 +392,7 @@ const orderSeeds: OrderSeed[] = [
   },
 ];
 
-const enquirySeeds: EnquirySeed[] = [
+export const enquirySeeds: EnquirySeed[] = [
   {
     name: "Jane Wambui",
     phone: "0711222333",
@@ -433,164 +435,155 @@ const enquirySeeds: EnquirySeed[] = [
   },
 ];
 
-async function main(): Promise<void> {
-  try {
-    const insertedProducts = await db
-      .insert(products)
-      .values(catalogue)
-      .onConflictDoNothing({ target: products.sku })
-      .returning({ sku: products.sku });
+export async function seedDatabase(db: Database, password: string): Promise<void> {
+  const insertedProducts = await db
+    .insert(products)
+    .values(catalogue)
+    .onConflictDoNothing({ target: products.sku })
+    .returning({ sku: products.sku });
 
-    const catalogueRows = await db
-      .select({ id: products.id, sku: products.sku, name: products.name, price: products.price })
-      .from(products);
-    const productBySku = new Map(catalogueRows.map((product) => [product.sku, product]));
+  const catalogueRows = await db
+    .select({ id: products.id, sku: products.sku, name: products.name, price: products.price })
+    .from(products);
+  const productBySku = new Map(catalogueRows.map((product) => [product.sku, product]));
 
-    const passwordHash = await hash(process.env.SEED_USER_PASSWORD ?? "DemoPass123!", 10);
-    let staffInserted = 0;
-    for (const member of staff) {
-      const inserted = await db
-        .insert(users)
-        .values({ ...member, passwordHash })
-        .onConflictDoNothing({ target: users.email })
-        .returning({ id: users.id });
-      staffInserted += inserted.length;
-    }
-
-    let ordersInserted = 0;
-    let orderItemsInserted = 0;
-    let stockMovementsInserted = 0;
-
-    for (const seed of orderSeeds) {
-      const lineItems = seed.items.map(({ sku, qty }) => {
-        const product = productBySku.get(sku);
-        if (!product) {
-          throw new Error(`Seed product ${sku} was not found`);
-        }
-        const lineTotal = product.price * qty;
-        return {
-          productId: product.id,
-          name: product.name,
-          sku,
-          qty,
-          unitPrice: product.price,
-          lineTotal,
-        };
-      });
-
-      const subtotal = lineItems.reduce((sum, item) => sum + item.lineTotal, 0);
-      const insertedOrders = await db
-        .insert(orders)
-        .values({
-          customer: seed.customer,
-          phone: seed.phone,
-          email: seed.email,
-          location: seed.location,
-          delivery: seed.delivery,
-          payment: seed.payment,
-          paymentStatus: seed.paymentStatus,
-          paymentReference: seed.reference,
-          status: seed.status,
-          subtotal,
-          deliveryFee: seed.deliveryFee,
-          total: subtotal + seed.deliveryFee,
-          notes: seed.notes,
-          createdAt: seed.createdAt,
-        })
-        .onConflictDoNothing({ target: orders.paymentReference })
-        .returning({ id: orders.id, orderNumber: orders.orderNumber });
-
-      const order =
-        insertedOrders[0] ??
-        (
-          await db
-            .select({ id: orders.id, orderNumber: orders.orderNumber })
-            .from(orders)
-            .where(eq(orders.paymentReference, seed.reference))
-            .limit(1)
-        )[0];
-
-      if (!order) {
-        throw new Error(`Seed order ${seed.reference} could not be resolved`);
-      }
-
-      ordersInserted += insertedOrders.length;
-
-      const existingItems = await db
-        .select({ id: orderItems.id })
-        .from(orderItems)
-        .where(eq(orderItems.orderId, order.id))
-        .limit(1);
-
-      if (existingItems.length === 0) {
-        const insertedItems = await db
-          .insert(orderItems)
-          .values(lineItems.map((item) => ({ ...item, orderId: order.id })))
-          .returning({ id: orderItems.id });
-        orderItemsInserted += insertedItems.length;
-      }
-
-      if (seed.status === "Dispatched" || seed.status === "Delivered") {
-        for (const item of lineItems) {
-          const reason = `Seed dispatch ${order.orderNumber}`;
-          const existingMovement = await db
-            .select({ id: stockMovements.id })
-            .from(stockMovements)
-            .where(
-              and(
-                eq(stockMovements.orderId, order.id),
-                eq(stockMovements.productId, item.productId),
-                eq(stockMovements.reason, reason),
-              ),
-            )
-            .limit(1);
-
-          if (existingMovement.length === 0) {
-            await db.insert(stockMovements).values({
-              productId: item.productId,
-              orderId: order.id,
-              delta: -item.qty,
-              reason,
-              createdAt: seed.createdAt,
-            });
-            stockMovementsInserted += 1;
-          }
-        }
-      }
-    }
-
-    let enquiriesInserted = 0;
-    for (const seed of enquirySeeds) {
-      const existing = await db
-        .select({ id: enquiries.id })
-        .from(enquiries)
-        .where(
-          and(
-            eq(enquiries.name, seed.name),
-            eq(enquiries.phone, seed.phone),
-            eq(enquiries.subject, seed.subject),
-          ),
-        )
-        .limit(1);
-
-      if (existing.length === 0) {
-        await db.insert(enquiries).values(seed);
-        enquiriesInserted += 1;
-      }
-    }
-
-    console.log(`Seeded ${insertedProducts.length} products (${catalogue.length} in catalogue)`);
-    console.log(`Seeded ${staffInserted} staff users`);
-    console.log(
-      `Seeded ${ordersInserted} orders, ${orderItemsInserted} order items, ${stockMovementsInserted} stock movements`,
-    );
-    console.log(`Seeded ${enquiriesInserted} enquiries`);
-  } finally {
-    await client.end();
+  const passwordHash = await hash(password, 10);
+  let staffInserted = 0;
+  for (const member of staff) {
+    const inserted = await db
+      .insert(users)
+      .values({ ...member, passwordHash })
+      .onConflictDoNothing({ target: users.email })
+      .returning({ id: users.id });
+    staffInserted += inserted.length;
   }
-}
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+  let ordersInserted = 0;
+  let orderItemsInserted = 0;
+  let stockMovementsInserted = 0;
+
+  for (const seed of orderSeeds) {
+    const lineItems = seed.items.map(({ sku, qty }) => {
+      const product = productBySku.get(sku);
+      if (!product) {
+        throw new Error(`Seed product ${sku} was not found`);
+      }
+      const lineTotal = product.price * qty;
+      return {
+        productId: product.id,
+        name: product.name,
+        sku,
+        qty,
+        unitPrice: product.price,
+        lineTotal,
+      };
+    });
+
+    const subtotal = lineItems.reduce((sum, item) => sum + item.lineTotal, 0);
+    const insertedOrders = await db
+      .insert(orders)
+      .values({
+        customer: seed.customer,
+        phone: seed.phone,
+        email: seed.email,
+        location: seed.location,
+        delivery: seed.delivery,
+        payment: seed.payment,
+        paymentStatus: seed.paymentStatus,
+        paymentReference: seed.reference,
+        status: seed.status,
+        subtotal,
+        deliveryFee: seed.deliveryFee,
+        total: subtotal + seed.deliveryFee,
+        notes: seed.notes,
+        createdAt: seed.createdAt,
+      })
+      .onConflictDoNothing({ target: orders.paymentReference })
+      .returning({ id: orders.id, orderNumber: orders.orderNumber });
+
+    const order =
+      insertedOrders[0] ??
+      (
+        await db
+          .select({ id: orders.id, orderNumber: orders.orderNumber })
+          .from(orders)
+          .where(eq(orders.paymentReference, seed.reference))
+          .limit(1)
+      )[0];
+
+    if (!order) {
+      throw new Error(`Seed order ${seed.reference} could not be resolved`);
+    }
+
+    ordersInserted += insertedOrders.length;
+
+    const existingItems = await db
+      .select({ id: orderItems.id })
+      .from(orderItems)
+      .where(eq(orderItems.orderId, order.id))
+      .limit(1);
+
+    if (existingItems.length === 0) {
+      const insertedItems = await db
+        .insert(orderItems)
+        .values(lineItems.map((item) => ({ ...item, orderId: order.id })))
+        .returning({ id: orderItems.id });
+      orderItemsInserted += insertedItems.length;
+    }
+
+    if (seed.status === "Dispatched" || seed.status === "Delivered") {
+      for (const item of lineItems) {
+        const reason = `Seed dispatch ${order.orderNumber}`;
+        const existingMovement = await db
+          .select({ id: stockMovements.id })
+          .from(stockMovements)
+          .where(
+            and(
+              eq(stockMovements.orderId, order.id),
+              eq(stockMovements.productId, item.productId),
+              eq(stockMovements.reason, reason),
+            ),
+          )
+          .limit(1);
+
+        if (existingMovement.length === 0) {
+          await db.insert(stockMovements).values({
+            productId: item.productId,
+            orderId: order.id,
+            delta: -item.qty,
+            reason,
+            createdAt: seed.createdAt,
+          });
+          stockMovementsInserted += 1;
+        }
+      }
+    }
+  }
+
+  let enquiriesInserted = 0;
+  for (const seed of enquirySeeds) {
+    const existing = await db
+      .select({ id: enquiries.id })
+      .from(enquiries)
+      .where(
+        and(
+          eq(enquiries.name, seed.name),
+          eq(enquiries.phone, seed.phone),
+          eq(enquiries.subject, seed.subject),
+        ),
+      )
+      .limit(1);
+
+    if (existing.length === 0) {
+      await db.insert(enquiries).values(seed);
+      enquiriesInserted += 1;
+    }
+  }
+
+  console.log(`Seeded ${insertedProducts.length} products (${catalogue.length} in catalogue)`);
+  console.log(`Seeded ${staffInserted} staff users`);
+  console.log(
+    `Seeded ${ordersInserted} orders, ${orderItemsInserted} order items, ${stockMovementsInserted} stock movements`,
+  );
+  console.log(`Seeded ${enquiriesInserted} enquiries`);
+}

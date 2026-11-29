@@ -1,21 +1,35 @@
-Welcome to your new TanStack Start app!
+# Zawabu Auto Spares & Accessories
 
-# Getting Started
+Bun workspace monorepo with a NestJS API (`apps/api`), a TanStack Start + Nitro web app (`apps/web`), and shared types (`packages/shared`).
 
-To run this application:
-
-```bash
-npm install
-npm run dev
-```
-
-# Building For Production
-
-To build this application for production:
+## Getting Started
 
 ```bash
-npm run build
+bun install
+bun run dev
 ```
+
+## Building For Production
+
+```bash
+bun run build
+```
+
+## Deploy to Vercel Hobby
+
+`vercel.json` defines two Vercel Services: the NestJS API under `/api` and the Nitro web app everywhere else. No paid database or Redis is required for the demo deployment.
+
+Set these project environment variables on Vercel:
+
+```text
+DATABASE_MODE=embedded
+SEED_DEMO_DATA=true
+JWT_SECRET=<long-random-secret>
+SUPER_ADMIN_PASSWORD=<strong-password>
+CORS_ORIGIN=https://<your-project>.vercel.app
+```
+
+Do not set `DATABASE_URL` or `REDIS_URL` for the embedded demo. The API boots an in-memory PGlite database, applies the Drizzle migrations, seeds demo catalogue/orders/enquiries, and uses an in-memory TTL cache. Data is ephemeral and resets per serverless instance; set `DATABASE_MODE=postgres` with `DATABASE_URL` for persistent data.
 
 ## Styling
 
@@ -32,16 +46,14 @@ If you prefer not to use Tailwind CSS:
 
 ## Deploy with Nitro
 
-This project uses Nitro as a generic server adapter, so it can run on any Node-compatible host.
+For non-Vercel hosts, the web app uses Nitro as a generic server adapter.
 
 ```bash
-npm run build
-node .output/server/index.mjs
+bun run --cwd apps/web build
+node apps/web/.output/server/index.mjs
 ```
 
-The build output is a self-contained Node server. To deploy, push the `.output/` directory to your host (Render, Fly.io, your own VPS, etc.) and run the server command above.
-
-For host-specific presets (Vercel, Netlify, Cloudflare, AWS Lambda, etc.) and tuning, see https://v3.nitro.build/deploy.
+For host-specific presets and tuning, see https://v3.nitro.build/deploy.
 
 ## Routing
 
